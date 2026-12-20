@@ -1,0 +1,30 @@
+[package]
+name = "edge-app"
+description = "Windows tray app: slide the touchpad edges for brightness and volume"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "edge-slider"
+path = "src/main.rs"
+
+[dependencies]
+edge-core = { path = "../edge-core" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Rpc",
+    "Win32_System_Variant",
+    "Win32_System_Wmi",
+    "Win32_UI_Input",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

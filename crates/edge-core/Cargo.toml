@@ -1,0 +1,7 @@
+[package]
+name = "edge-core"
+description = "Platform-independent edge-slide gesture logic"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
