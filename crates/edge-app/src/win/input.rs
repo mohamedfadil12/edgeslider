@@ -1,13 +1,22 @@
 //! Precision touchpad input via Raw Input (HID usage page 0x0D, usage 0x05).
 //!
-//! Registration is done here. Turning a HID report into a [`Frame`] is what the
-//! Day 1 touch logger already does: port its parser into [`parse_report`].
+//! The HID descriptor is read once per device with the HidP_* API to find each
+//! contact slot (one link collection per finger); reports are then decoded into
+//! [`edge_core::touchpad::Report`]s and assembled into frames there.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use edge_core::touchpad::{Axis, FrameAssembler, RawContact, Report};
 use edge_core::Frame;
+use windows::Win32::Devices::HumanInterfaceDevice::{
+    HidP_GetCaps, HidP_GetUsageValue, HidP_GetUsages, HidP_GetValueCaps, HidP_Input, HIDP_CAPS,
+    HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS, PHIDP_PREPARSED_DATA,
+};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM};
 use windows::Win32::UI::Input::{
-    GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
-    RID_INPUT, RIDEV_INPUTSINK, RIM_TYPEHID,
+    GetRawInputData, GetRawInputDeviceInfoW, RegisterRawInputDevices, HRAWINPUT, RAWINPUT,
+    RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RIDI_PREPARSEDDATA, RID_INPUT, RIM_TYPEHID,
 };
 
 const HID_PAGE_DIGITIZER: u16 = 0x0D;
@@ -49,12 +58,126 @@ pub fn read(lparam: LPARAM) -> Option<Frame> {
     parse_report(raw.header.hDevice, hid.dwSizeHid as usize, reports)
 }
 
-/// TODO(Day 1 port): decode the report with the logger's HidP_* code
-/// (preparsed data from GetRawInputDeviceInfoW(RIDI_PREPARSEDDATA); per link
-/// collection: tip switch, contact id, X, Y; plus the contact count). Normalize
-/// X and Y to 0..1 with each value cap's logical min/max, keep only contacts
-/// whose tip switch is down, and handle hybrid-mode reports that split one
-/// frame across several reports (wait until `contact count` contacts arrived).
-fn parse_report(_device: HANDLE, _report_size: usize, _reports: &[u8]) -> Option<Frame> {
-    None
+/// Decode the reports of one WM_INPUT message (there can be several).
+fn parse_report(device: HANDLE, report_size: usize, reports: &[u8]) -> Option<Frame> {
+    DEVICES.with(|devices| {
+        let mut devices = devices.borrow_mut();
+        let dev = devices
+            .entry(device.0 as isize)
+            .or_insert_with(|| Touchpad::open(device).inspect_err(|e| eprintln!("touchpad: {e}")).ok());
+        let dev = dev.as_mut()?;
+        let mut frame = None;
+        for report in reports.chunks_exact(report_size.max(1)) {
+            if let Some(f) = dev.read(report) {
+                frame = Some(f);
+            }
+        }
+        frame
+    })
+}
+
+thread_local! {
+    /// Per-device layout, keyed by Raw Input device handle. `None` = not a usable touchpad.
+    static DEVICES: RefCell<HashMap<isize, Option<Touchpad>>> = RefCell::new(HashMap::new());
+}
+
+const PAGE_GENERIC: u16 = 0x01;
+const USAGE_X: u16 = 0x30;
+const USAGE_Y: u16 = 0x31;
+const USAGE_TIP: u16 = 0x42;
+const USAGE_CONTACT_ID: u16 = 0x51;
+const USAGE_CONTACT_COUNT: u16 = 0x54;
+
+/// Where a touchpad keeps each value in its reports, read once from its HID descriptor.
+struct Touchpad {
+    /// Preparsed data; u64 storage keeps it aligned.
+    preparsed: Vec<u64>,
+    /// One link collection per contact slot.
+    slots: Vec<u16>,
+    count_link: u16,
+    assembler: FrameAssembler,
+}
+
+impl Touchpad {
+    fn open(device: HANDLE) -> Result<Self, String> {
+        let mut size = 0u32;
+        unsafe { GetRawInputDeviceInfoW(Some(device), RIDI_PREPARSEDDATA, None, &mut size) };
+        if size == 0 {
+            return Err("no HID descriptor".into());
+        }
+        let mut preparsed = vec![0u64; (size as usize).div_ceil(8)];
+        let got = unsafe {
+            GetRawInputDeviceInfoW(Some(device), RIDI_PREPARSEDDATA, Some(preparsed.as_mut_ptr().cast()), &mut size)
+        };
+        if got == u32::MAX || got == 0 {
+            return Err("cannot read HID descriptor".into());
+        }
+        let pp = PHIDP_PREPARSED_DATA(preparsed.as_ptr() as isize);
+
+        let mut caps = HIDP_CAPS::default();
+        if unsafe { HidP_GetCaps(pp, &mut caps) } != HIDP_STATUS_SUCCESS {
+            return Err("HidP_GetCaps failed".into());
+        }
+        let mut n = caps.NumberInputValueCaps;
+        let mut values = vec![HIDP_VALUE_CAPS::default(); n as usize];
+        if unsafe { HidP_GetValueCaps(HidP_Input, values.as_mut_ptr(), &mut n, pp) } != HIDP_STATUS_SUCCESS {
+            return Err("HidP_GetValueCaps failed".into());
+        }
+
+        let (mut x, mut y, mut count_link, mut slots) = (None, None, None, Vec::new());
+        for v in &values[..n as usize] {
+            let usage = unsafe { if v.IsRange != 0 { v.Anonymous.Range.UsageMin } else { v.Anonymous.NotRange.Usage } };
+            let axis = Axis::new(v.LogicalMin, v.LogicalMax);
+            match (v.UsagePage, usage) {
+                (PAGE_GENERIC, USAGE_X) => {
+                    x.get_or_insert(axis);
+                    slots.push(v.LinkCollection);
+                }
+                (PAGE_GENERIC, USAGE_Y) => {
+                    y.get_or_insert(axis);
+                }
+                (HID_PAGE_DIGITIZER, USAGE_CONTACT_COUNT) => count_link = Some(v.LinkCollection),
+                _ => {}
+            }
+        }
+        slots.sort_unstable();
+        slots.dedup();
+        match (x, y, count_link) {
+            (Some(x), Some(y), Some(count_link)) if !slots.is_empty() => {
+                eprintln!("touchpad: {} contact slots, x {:?}, y {:?}", slots.len(), x, y);
+                Ok(Self { preparsed, slots, count_link, assembler: FrameAssembler::new(x, y) })
+            }
+            _ => Err("not a precision touchpad (missing X, Y or contact count)".into()),
+        }
+    }
+
+    fn read(&mut self, report: &[u8]) -> Option<Frame> {
+        let pp = PHIDP_PREPARSED_DATA(self.preparsed.as_ptr() as isize);
+        let value = |page: u16, link: u16, usage: u16| -> Option<u32> {
+            let mut v = 0u32;
+            let ok = unsafe { HidP_GetUsageValue(HidP_Input, page, Some(link), usage, &mut v, pp, report) };
+            (ok == HIDP_STATUS_SUCCESS).then_some(v)
+        };
+        let contact_count = value(HID_PAGE_DIGITIZER, self.count_link, USAGE_CONTACT_COUNT)?;
+
+        // HidP_GetUsages wants a mutable report.
+        let mut copy = report.to_vec();
+        let mut slots = Vec::with_capacity(self.slots.len());
+        for &link in &self.slots {
+            let mut usages = [0u16; 16];
+            let mut len = usages.len() as u32;
+            let ok = unsafe {
+                HidP_GetUsages(HidP_Input, HID_PAGE_DIGITIZER, Some(link), usages.as_mut_ptr(), &mut len, pp, &mut copy)
+            };
+            let tip = ok == HIDP_STATUS_SUCCESS && usages[..len as usize].contains(&USAGE_TIP);
+            slots.push(RawContact {
+                id: value(HID_PAGE_DIGITIZER, link, USAGE_CONTACT_ID).unwrap_or(0),
+                tip,
+                // Touchpad coordinates are non-negative, so the raw value fits.
+                x: value(PAGE_GENERIC, link, USAGE_X).unwrap_or(0) as i32,
+                y: value(PAGE_GENERIC, link, USAGE_Y).unwrap_or(0) as i32,
+            });
+        }
+        self.assembler.push(&Report { contact_count, slots })
+    }
 }

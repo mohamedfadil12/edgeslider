@@ -4,7 +4,8 @@ mod brightness;
 mod input;
 mod volume;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
 
 use edge_core::{Changed, Config, Controller, EdgeSlider};
 use windows::core::{w, Result};
@@ -28,8 +29,13 @@ struct App {
     paused: bool,
 }
 
+/// Hold the cursor only while touch reports keep coming, so a lost "lifted"
+/// report can never leave the cursor frozen.
+const CLAIM_TIMEOUT: Duration = Duration::from_millis(250);
+
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static LAST_FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 pub fn run() -> Result<()> {
@@ -41,6 +47,8 @@ pub fn run() -> Result<()> {
 
     let hwnd = create_window()?;
     input::register(hwnd)?;
+    // Low-level hooks are called on this thread through its message loop.
+    let hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0)? };
     let tray = tray_icon(hwnd)?;
     unsafe { Shell_NotifyIconW(NIM_ADD, &tray).ok()? };
 
@@ -51,6 +59,7 @@ pub fn run() -> Result<()> {
             DispatchMessageW(&msg);
         }
         let _ = Shell_NotifyIconW(NIM_DELETE, &tray);
+        let _ = UnhookWindowsHookEx(hook);
     }
     Ok(())
 }
@@ -106,6 +115,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
     match msg {
         WM_INPUT => {
             if let Some(frame) = input::read(lparam) {
+                LAST_FRAME.set(Some(Instant::now()));
                 APP.with(|a| {
                     if let Some(app) = a.borrow_mut().as_mut().filter(|app| !app.paused) {
                         match app.controller.feed(&frame) {
@@ -144,6 +154,25 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+/// Swallow cursor moves while a finger is on an edge, so sliding doesn't drag the pointer.
+extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && wparam.0 == WM_MOUSEMOVE as usize && pointer_claimed() {
+        return LRESULT(1);
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+fn pointer_claimed() -> bool {
+    let fresh = LAST_FRAME.get().is_some_and(|t| t.elapsed() < CLAIM_TIMEOUT);
+    // try_borrow: the hook can run while WM_INPUT holds APP (COM calls pump messages).
+    fresh
+        && APP.with(|a| {
+            a.try_borrow().is_ok_and(|app| {
+                app.as_ref().is_some_and(|app| !app.paused && app.controller.slider.claims_pointer())
+            })
+        })
 }
 
 fn show_menu(hwnd: HWND) {

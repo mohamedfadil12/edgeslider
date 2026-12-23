@@ -9,6 +9,7 @@
 //! `y = 0` is the top of the pad, so moving a finger *up* raises the level.
 
 pub mod controller;
+pub mod touchpad;
 pub use controller::{Changed, Controller, LevelControl};
 
 /// One finger on the pad, in normalized coordinates.
@@ -126,6 +127,12 @@ impl EdgeSlider {
     /// True while a slide is in progress: the app should hide cursor movement then.
     pub fn is_sliding(&self) -> bool {
         matches!(self.state, State::Active { .. })
+    }
+
+    /// True from the moment a finger lands in an edge zone until it is lifted or
+    /// classified as cursor use: cursor movement should be held back meanwhile.
+    pub fn claims_pointer(&self) -> bool {
+        matches!(self.state, State::Pending { .. } | State::Active { .. })
     }
 
     /// Feed the next touch frame. Returns an action when the level should change.
@@ -351,6 +358,24 @@ mod tests {
         let mut s = EdgeSlider::new(Config { brightness_edge: Edge::Right, ..Config::default() });
         s.feed(&one(1, 0.97, 0.5));
         assert!(matches!(s.feed(&one(1, 0.97, 0.3)), Some(Action::Brightness(_))));
+    }
+
+    #[test]
+    fn pointer_claimed_only_for_edge_touches() {
+        let mut s = slider();
+        assert!(!s.claims_pointer());
+        s.feed(&one(1, 0.03, 0.5));
+        assert!(s.claims_pointer(), "pending edge touch");
+        s.feed(&one(1, 0.03, 0.3));
+        assert!(s.claims_pointer(), "sliding");
+        s.feed(&Frame::empty());
+        assert!(!s.claims_pointer(), "lifted");
+        s.feed(&one(1, 0.03, 0.5));
+        s.feed(&one(1, 0.3, 0.5));
+        assert!(!s.claims_pointer(), "sideways = cursor use");
+        s.feed(&Frame::empty());
+        s.feed(&one(1, 0.5, 0.5));
+        assert!(!s.claims_pointer(), "mid-pad touch");
     }
 
     #[test]

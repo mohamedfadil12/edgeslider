@@ -42,13 +42,37 @@ Debug builds open a console and print each change (`brightness 55%`); release bu
 
 All of this is configurable in `edge_core::Config`.
 
+## Touchpad input
+
+`edge-app/src/win/input.rs` reads the Precision Touchpad through Raw Input. On first contact
+it reads the device's HID descriptor (HidP_* API) to find each contact slot's link collection,
+the X/Y ranges and the contact-count field. Each report is then decoded into an
+`edge_core::touchpad::Report`, and `FrameAssembler` turns reports into frames, including
+hybrid-mode pads that split one frame across several reports.
+
+While a finger is on an edge (landed there, not yet ruled out as cursor use) a low-level
+mouse hook swallows cursor moves. It only does so while touch reports keep arriving
+(250 ms timeout), so a missed "finger lifted" report cannot freeze the cursor.
+
+## Testing on the laptop
+
+1. Run `edge-slider-debug.exe`: it opens a console.
+2. Touch the pad. Expect `touchpad: N contact slots, x Axis {..}, y Axis {..}`.
+   Seeing nothing, or `not a precision touchpad`, means the HID layout is different from what
+   the parser expects: compare with the Day 1 logger's output.
+3. Slide up/down on the left edge (expect `brightness NN%`) and the right edge (`volume NN%`).
+4. Check the cursor stays still during a slide, and moves normally from the middle of the pad.
+5. Right-click the tray icon: Pause stops everything, Quit exits.
+
 ## Status
 
 - [x] Day 1: touch logger (separate project, on the Windows PC; 16 tests)
 - [x] Workspace, Windows cross-compile build
-- [x] Gesture state machine + controller (18 tests)
-- [x] Volume (Core Audio), brightness (WMI), tray icon with Pause / Quit (compiles; **untested on Windows**)
-- [ ] **Port the Day 1 HID parser** into `crates/edge-app/src/win/input.rs::parse_report`. Until then the app runs but never sees touches.
-- [ ] Test on the laptop: brightness via WMI, volume, tray menu
-- [ ] Stop the cursor moving during a slide (e.g. a `WH_MOUSE_LL` hook that swallows moves while `EdgeSlider::is_sliding()`)
+- [x] Gesture state machine + controller
+- [x] Volume (Core Audio), brightness (WMI), tray icon with Pause / Quit
+- [x] Precision Touchpad HID parser (written fresh; the Day 1 logger's parser can replace or cross-check it)
+- [x] Cursor held still during a slide (`WH_MOUSE_LL` hook)
+- [ ] **Test on the laptop** (all Windows code is compiled but has never run)
 - [ ] On-screen level indicator, settings (zone width, swap edges), start with Windows
+
+26 tests in `edge-core`: `cargo test -p edge-core`.
