@@ -10,6 +10,16 @@ pub trait LevelControl {
     fn set(&mut self, percent: u8) -> Result<(), String>;
 }
 
+/// A level this computer may not have, such as brightness without a built-in screen.
+impl<C: LevelControl> LevelControl for Option<C> {
+    fn get(&mut self) -> Result<f32, String> {
+        self.as_mut().ok_or("not available")?.get()
+    }
+    fn set(&mut self, percent: u8) -> Result<(), String> {
+        self.as_mut().ok_or("not available")?.set(percent)
+    }
+}
+
 /// Trusts the level it set for a while instead of the one the system reports.
 ///
 /// Right after quick changes Windows can report an older brightness, so a second
@@ -50,8 +60,8 @@ pub enum Changed {
 
 pub struct Controller<B: LevelControl, V: LevelControl> {
     pub slider: EdgeSlider,
-    brightness: B,
-    volume: V,
+    pub brightness: B,
+    pub volume: V,
     /// Level of the current slide, read from the system on its first action.
     current: Option<Level>,
     /// Last whole number sent to the system during this slide.

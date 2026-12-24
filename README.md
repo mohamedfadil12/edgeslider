@@ -8,7 +8,7 @@ screen brightness and the **right edge** to change volume.
 | Path | What it is |
 |---|---|
 | `crates/edge-core` | Platform-independent gesture logic and controller. Tested on any OS. |
-| `crates/edge-app` | Windows binary `edge-slider.exe`: tray icon, Raw Input, Core Audio volume, WMI brightness. |
+| `crates/edge-app` | Windows binary `edge-slider.exe`: tray icon, settings window, Raw Input, Core Audio volume, WMI brightness. |
 
 ## Build
 
@@ -23,7 +23,7 @@ From Linux (cross-compile, as done in the cloud session):
 
 ```
 rustup target add x86_64-pc-windows-gnu
-sudo apt-get install gcc-mingw-w64-x86-64   # linker set in .cargo/config.toml
+sudo apt-get install gcc-mingw-w64-x86-64   # linker (set in .cargo/config.toml) and resource compiler
 cargo build --release -p edge-app --target x86_64-pc-windows-gnu
 ```
 
@@ -45,7 +45,8 @@ Debug builds open a console and print each change (`brightness 55%`); release bu
   after 400 ms without a change, because Windows can settle on the one before it. For 1.5 s
   after a change, a new slide starts from the level Edge Slider set, not the one Windows reports.
 
-All of this is configurable in `edge_core::Config`.
+All of this is configurable in `edge_core::Config`; the settings window changes the sides, the
+zone width and the slide length.
 
 ## Touchpad input
 
@@ -66,6 +67,23 @@ Windows has no public API for this, so it uses the shell's undocumented `IFlyout
 interface with the Windows 11 flyout numbers. If a Windows update breaks it, slides still
 work and the debug build prints `show ... pop-up:` with the error.
 
+## Tray icon and settings window
+
+The tray icon is solid while Edge Slider is on and an outline while it is paused, in white or
+black to suit the taskbar. A click opens the settings; a right-click opens the menu. Starting
+the app opens the settings too, and a second start only brings up the settings of the first.
+
+* `edge-core/src/panel.rs`: where each control is and what the mouse and keyboard do. No
+  drawing and no Windows calls, so it is tested on any OS.
+* `edge-app/src/win/settings_window.rs` passes Windows messages to the panel, and `paint.rs`
+  draws it with Direct2D. `theme.rs` holds the colours: light, dark and high contrast.
+* Colour only ever means brightness (amber `#FFB020`) or volume (blue `#4C8DFF`).
+* Settings are in `%APPDATA%\Edge Slider\settings.txt`. "Start with Windows" adds the exe to the
+  user's `Run` registry key, so turn it on again after moving the exe.
+* Screen readers can't read the window yet: it draws its own controls and has no UI Automation.
+
+Icons are in `edge-app/assets` and go into the exe through `app.rc`.
+
 ## Testing on the laptop
 
 1. Run `edge-slider-debug.exe`: it opens a console.
@@ -75,6 +93,7 @@ work and the debug build prints `show ... pop-up:` with the error.
 3. Slide up/down on the left edge (expect `brightness NN%`) and the right edge (`volume NN%`).
 4. Check the cursor stays still during a slide, and moves normally from the middle of the pad.
 5. Right-click the tray icon: Pause stops everything, Quit exits.
+6. Open the settings and slide: the bars follow the finger. Swap the sides and slide again.
 
 ## Status
 
@@ -84,8 +103,8 @@ work and the debug build prints `show ... pop-up:` with the error.
 - [x] Volume (Core Audio), brightness (WMI), tray icon with Pause / Quit
 - [x] Precision Touchpad HID parser (written fresh; the Day 1 logger's parser can replace or cross-check it)
 - [x] Cursor held still during a slide (`WH_MOUSE_LL` hook)
-- [ ] **Test on the laptop** (all Windows code is compiled but has never run)
+- [x] First test on the laptop
 - [x] Windows' own level pop-up during a slide
-- [ ] Settings (zone width, swap edges), start with Windows
+- [x] App icon, settings window, start with Windows
 
-30 tests in `edge-core`: `cargo test -p edge-core`.
+42 tests in `edge-core`: `cargo test -p edge-core`.

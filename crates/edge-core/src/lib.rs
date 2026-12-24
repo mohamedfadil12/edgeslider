@@ -9,8 +9,11 @@
 //! `y = 0` is the top of the pad, so moving a finger *up* raises the level.
 
 pub mod controller;
+pub mod panel;
+pub mod settings;
 pub mod touchpad;
 pub use controller::{Changed, Controller, LevelControl, Settling};
+pub use settings::Settings;
 
 /// One finger on the pad, in normalized coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -137,6 +140,19 @@ impl EdgeSlider {
         &self.cfg
     }
 
+    /// Use new settings. A touch already on the pad is left alone until it lifts.
+    pub fn set_config(&mut self, cfg: Config) {
+        self.cfg = cfg;
+        if self.state != State::Idle {
+            self.state = State::Ignored;
+        }
+    }
+
+    /// Forget the current touch, for when frames stop arriving (the app is paused).
+    pub fn reset(&mut self) {
+        self.state = State::Idle;
+    }
+
     /// True while a slide is in progress: the app should hide cursor movement then.
     pub fn is_sliding(&self) -> bool {
         matches!(self.state, State::Active { .. })
@@ -255,6 +271,18 @@ mod tests {
 
     fn slider() -> EdgeSlider {
         EdgeSlider::new(Config::default())
+    }
+
+    #[test]
+    fn new_settings_leave_the_current_touch_alone() {
+        let mut s = slider();
+        s.feed(&one(1, 0.03, 0.8));
+        assert!(s.feed(&one(1, 0.03, 0.7)).is_some());
+        s.set_config(Config { brightness_edge: Edge::Right, ..Config::default() });
+        assert_eq!(s.feed(&one(1, 0.03, 0.5)), None);
+        s.feed(&Frame::empty());
+        s.feed(&one(2, 0.03, 0.8));
+        assert!(matches!(s.feed(&one(2, 0.03, 0.7)), Some(Action::Volume(_))));
     }
 
     #[test]
