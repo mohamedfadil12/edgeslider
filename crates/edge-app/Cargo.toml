@@ -3,6 +3,7 @@ name = "edge-app"
 description = "Windows tray app: slide the touchpad edges for brightness and volume"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "edge-slider"

@@ -108,3 +108,7 @@ Icons are in `edge-app/assets` and go into the exe through `app.rc`.
 - [x] App icon, settings window, start with Windows
 
 42 tests in `edge-core`: `cargo test -p edge-core`.
+
+## License
+
+[MIT](LICENSE)
