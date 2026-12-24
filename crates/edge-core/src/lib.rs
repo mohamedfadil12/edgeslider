@@ -53,6 +53,9 @@ pub enum Action {
 pub struct Config {
     /// Width of each edge zone, as a fraction of pad width.
     pub edge_width: f32,
+    /// How far past the edge zone (fraction of pad width) a finger may drift before
+    /// its slide ends, so a slightly crooked slide near the border isn't cut off.
+    pub leave_margin: f32,
     /// Vertical travel (fraction of pad height) that changes the level by 100 points.
     pub full_scale: f32,
     /// Movement (fraction of pad) before a touch is classified as slide or cursor move.
@@ -65,6 +68,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             edge_width: 0.08,
+            leave_margin: 0.04,
             full_scale: 0.8,
             deadzone: 0.02,
             brightness_edge: Edge::Left,
@@ -82,6 +86,15 @@ impl Config {
         } else {
             None
         }
+    }
+
+    /// True once a finger that landed on `edge` has moved away from it.
+    fn has_left(&self, edge: Edge, x: f32) -> bool {
+        let from_edge = match edge {
+            Edge::Left => x,
+            Edge::Right => 1.0 - x,
+        };
+        from_edge > self.edge_width + self.leave_margin
     }
 
     fn action(&self, edge: Edge, delta: f32) -> Action {
@@ -158,7 +171,7 @@ impl EdgeSlider {
                 None
             }
             State::Pending { id, edge, x0, y0 } => {
-                if c.id != id {
+                if c.id != id || self.cfg.has_left(edge, c.x) {
                     self.state = State::Ignored;
                     return None;
                 }
@@ -180,7 +193,9 @@ impl EdgeSlider {
                 }
             }
             State::Active { id, edge, last_y } => {
-                if c.id != id {
+                // Leaving the edge ends the slide until the finger lifts, even if it
+                // comes back.
+                if c.id != id || self.cfg.has_left(edge, c.x) {
                     self.state = State::Ignored;
                     return None;
                 }
@@ -352,11 +367,39 @@ mod tests {
     }
 
     #[test]
-    fn slide_may_leave_edge_zone() {
+    fn leaving_the_edge_ends_the_slide_until_lift() {
+        for (edge_x, away_x) in [(0.03, 0.15), (0.97, 0.85)] {
+            let mut s = slider();
+            s.feed(&one(1, edge_x, 0.8));
+            assert!(s.feed(&one(1, edge_x, 0.6)).is_some());
+            assert_eq!(s.feed(&one(1, away_x, 0.5)), None);
+            assert!(!s.claims_pointer(), "cursor is free again");
+            // Coming back to the edge does not resume it.
+            assert_eq!(s.feed(&one(1, edge_x, 0.4)), None);
+            assert_eq!(s.feed(&one(1, edge_x, 0.2)), None);
+            // A new touch does.
+            s.feed(&Frame::empty());
+            s.feed(&one(2, edge_x, 0.8));
+            assert!(s.feed(&one(2, edge_x, 0.6)).is_some());
+        }
+    }
+
+    #[test]
+    fn small_drift_past_the_zone_keeps_sliding() {
+        for (start_x, drift_x) in [(0.07, 0.11), (0.93, 0.89)] {
+            let mut s = slider();
+            s.feed(&one(1, start_x, 0.8));
+            s.feed(&one(1, start_x, 0.6));
+            assert!(s.feed(&one(1, drift_x, 0.5)).is_some());
+        }
+    }
+
+    #[test]
+    fn diagonal_move_off_the_edge_never_starts_a_slide() {
         let mut s = slider();
         s.feed(&one(1, 0.03, 0.8));
-        s.feed(&one(1, 0.03, 0.6));
-        assert!(matches!(s.feed(&one(1, 0.15, 0.5)), Some(Action::Brightness(_))));
+        assert_eq!(s.feed(&one(1, 0.2, 0.4)), None);
+        assert_eq!(s.state(), State::Ignored);
     }
 
     #[test]
