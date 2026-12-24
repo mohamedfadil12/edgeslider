@@ -15,8 +15,9 @@ use windows::Win32::Devices::HumanInterfaceDevice::{
 };
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM};
 use windows::Win32::UI::Input::{
-    GetRawInputData, GetRawInputDeviceInfoW, RegisterRawInputDevices, HRAWINPUT, RAWINPUT,
-    RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RIDI_PREPARSEDDATA, RID_INPUT, RIM_TYPEHID,
+    GetRawInputData, GetRawInputDeviceInfoW, GetRawInputDeviceList, RegisterRawInputDevices, HRAWINPUT, RAWINPUT,
+    RAWINPUTDEVICE, RAWINPUTDEVICELIST, RAWINPUTHEADER, RIDEV_INPUTSINK, RIDI_DEVICEINFO, RIDI_PREPARSEDDATA,
+    RID_DEVICE_INFO, RID_INPUT, RIM_TYPEHID,
 };
 
 const HID_PAGE_DIGITIZER: u16 = 0x0D;
@@ -31,6 +32,26 @@ pub fn register(hwnd: HWND) -> windows::core::Result<()> {
         hwndTarget: hwnd,
     };
     unsafe { RegisterRawInputDevices(&[dev], std::mem::size_of::<RAWINPUTDEVICE>() as u32) }
+}
+
+/// Whether a Precision Touchpad is connected.
+pub fn present() -> bool {
+    let entry = std::mem::size_of::<RAWINPUTDEVICELIST>() as u32;
+    let mut count = 0u32;
+    unsafe { GetRawInputDeviceList(None, &mut count, entry) };
+    let mut list = vec![RAWINPUTDEVICELIST::default(); count as usize];
+    let got = unsafe { GetRawInputDeviceList(Some(list.as_mut_ptr()), &mut count, entry) };
+    if got == u32::MAX {
+        return true; // the list changed or can't be read: don't raise a false alarm
+    }
+    list[..got as usize].iter().filter(|d| d.dwType == RIM_TYPEHID).any(|d| {
+        let mut size = std::mem::size_of::<RID_DEVICE_INFO>() as u32;
+        let mut info = RID_DEVICE_INFO { cbSize: size, ..Default::default() };
+        let data = Some((&raw mut info).cast());
+        let read = unsafe { GetRawInputDeviceInfoW(Some(d.hDevice), RIDI_DEVICEINFO, data, &mut size) };
+        let hid = unsafe { info.Anonymous.hid };
+        read != u32::MAX && hid.usUsagePage == HID_PAGE_DIGITIZER && hid.usUsage == HID_USAGE_TOUCHPAD
+    })
 }
 
 /// Read a WM_INPUT message and return the touch frame it carries.
