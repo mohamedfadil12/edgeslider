@@ -4,8 +4,9 @@
 //! worker thread, which skips stale values and applies the newest one.
 //! External monitors do not support this class; they would need DDC/CI.
 
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::thread;
+use std::time::Duration;
 
 use edge_core::LevelControl;
 use windows::core::{w, BSTR, PCWSTR};
@@ -19,6 +20,11 @@ use windows::Win32::System::Wmi::{
     IWbemClassObject, IWbemLocator, IWbemServices, WbemLocator, WBEM_FLAG_FORWARD_ONLY,
     WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE,
 };
+
+/// After quick changes the display can settle on the second-to-last value, so the
+/// final one is sent again once the finger has been still this long. Measured on
+/// the test laptop: sending it again after only 100 ms was not reliable.
+const CONFIRM_AFTER: Duration = Duration::from_millis(400);
 
 pub struct Brightness {
     wmi: Wmi,
@@ -38,12 +44,25 @@ impl Brightness {
                 Ok(w) => w,
                 Err(e) => return eprintln!("brightness worker: {e}"),
             };
-            while let Ok(mut target) = rx.recv() {
-                while let Ok(newer) = rx.try_recv() {
-                    target = newer;
-                }
-                if let Err(e) = wmi.set_brightness(target) {
+            let apply = |percent| {
+                if let Err(e) = wmi.set_brightness(percent) {
                     eprintln!("set brightness: {e}");
+                }
+            };
+            while let Ok(mut target) = rx.recv() {
+                loop {
+                    while let Ok(newer) = rx.try_recv() {
+                        target = newer;
+                    }
+                    apply(target);
+                    match rx.recv_timeout(CONFIRM_AFTER) {
+                        Ok(newer) => target = newer,
+                        Err(RecvTimeoutError::Timeout) => {
+                            apply(target);
+                            break;
+                        }
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
                 }
             }
         });

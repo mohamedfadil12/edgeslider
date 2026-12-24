@@ -10,7 +10,7 @@
 
 pub mod controller;
 pub mod touchpad;
-pub use controller::{Changed, Controller, LevelControl};
+pub use controller::{Changed, Controller, LevelControl, Settling};
 
 /// One finger on the pad, in normalized coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -168,9 +168,11 @@ impl EdgeSlider {
                     return None;
                 }
                 if dy > dx {
-                    // Count the travel from touch-down so the deadzone is not lost.
+                    // Leave out the deadzone travel, or every slide would open with a
+                    // jump of a few points and a 1% change would be impossible.
+                    let start = y0 + self.cfg.deadzone.copysign(c.y - y0);
                     self.state = State::Active { id, edge, last_y: c.y };
-                    self.emit(edge, y0, c.y)
+                    self.emit(edge, start, c.y)
                 } else {
                     // Mostly sideways: the user is moving the cursor from the edge.
                     self.state = State::Ignored;
@@ -255,7 +257,7 @@ mod tests {
         let mut s = slider();
         assert_eq!(s.feed(&one(1, 0.03, 0.8)), None);
         match s.feed(&one(1, 0.03, 0.4)) {
-            Some(Action::Brightness(d)) => assert!((d - 50.0).abs() < 1e-3, "{d}"),
+            Some(Action::Brightness(d)) => assert!((d - 47.5).abs() < 1e-3, "{d}"),
             other => panic!("unexpected {other:?}"),
         }
         assert!(s.is_sliding());
@@ -266,13 +268,13 @@ mod tests {
         let mut s = slider();
         s.feed(&one(7, 0.97, 0.2));
         match s.feed(&one(7, 0.97, 0.36)) {
-            Some(Action::Volume(d)) => assert!((d + 20.0).abs() < 1e-3, "{d}"),
+            Some(Action::Volume(d)) => assert!((d + 17.5).abs() < 1e-3, "{d}"),
             other => panic!("unexpected {other:?}"),
         }
     }
 
     #[test]
-    fn deltas_sum_to_total_travel() {
+    fn deltas_sum_to_travel_past_the_deadzone() {
         let mut s = slider();
         s.feed(&one(1, 0.02, 0.9));
         let mut total = 0.0;
@@ -281,7 +283,7 @@ mod tests {
                 total += d;
             }
         }
-        assert!((total - 50.0).abs() < 1e-3, "{total}");
+        assert!((total - 47.5).abs() < 1e-3, "{total}");
     }
 
     #[test]
@@ -290,6 +292,19 @@ mod tests {
         s.feed(&one(1, 0.03, 0.5));
         assert_eq!(s.feed(&one(1, 0.035, 0.51)), None);
         assert!(matches!(s.state(), State::Pending { .. }));
+    }
+
+    #[test]
+    fn slide_starts_without_a_jump() {
+        for dir in [-1.0, 1.0] {
+            let mut s = slider();
+            s.feed(&one(1, 0.03, 0.5));
+            // Just past the 0.02 deadzone: only the excess counts.
+            match s.feed(&one(1, 0.03, 0.5 + dir * 0.021)) {
+                Some(Action::Brightness(d)) => assert!(d.abs() < 0.2 && d * dir < 0.0, "{d}"),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
     }
 
     #[test]
