@@ -34,11 +34,14 @@ Debug builds open a console and print each change (`brightness 55%`); release bu
 * A finger must **land** in an edge zone (8% of pad width each side). Touches that start
   mid-pad are normal cursor use until all fingers lift, even if they wander to an edge.
 * After 2% of travel the touch is classified: mostly vertical → slide, mostly sideways → cursor.
+  That first 2% does not change the level, so a slide starts smoothly from the current one.
 * A second finger, or a different contact id, cancels the slide.
 * 80% of pad height = 100 points of change; finger up = level up.
 * The controller reads the real system level at the start of each slide and only calls the
   system when the whole-number value changes. Brightness writes go through a worker thread
-  that drops stale values, so slow WMI calls never stall input.
+  that drops stale values, so slow WMI calls never stall input. The last value is sent again
+  after 400 ms without a change, because Windows can settle on the one before it. For 1.5 s
+  after a change, a new slide starts from the level Edge Slider set, not the one Windows reports.
 
 All of this is configurable in `edge_core::Config`.
 
@@ -83,4 +86,4 @@ work and the debug build prints `show ... pop-up:` with the error.
 - [x] Windows' own level pop-up during a slide
 - [ ] Settings (zone width, swap edges), start with Windows
 
-26 tests in `edge-core`: `cargo test -p edge-core`.
+28 tests in `edge-core`: `cargo test -p edge-core`.

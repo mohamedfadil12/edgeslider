@@ -8,7 +8,7 @@ mod volume;
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
-use edge_core::{Changed, Config, Controller, EdgeSlider};
+use edge_core::{Changed, Config, Controller, EdgeSlider, Settling};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -27,7 +27,7 @@ const MENU_PAUSE: usize = 1;
 const MENU_QUIT: usize = 2;
 
 struct App {
-    controller: Controller<Brightness, Volume>,
+    controller: Controller<Settling<Brightness>, Volume>,
     osd: Osd,
     paused: bool,
 }
@@ -35,6 +35,9 @@ struct App {
 /// Hold the cursor only while touch reports keep coming, so a lost "lifted"
 /// report can never leave the cursor frozen.
 const CLAIM_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// How long Windows may keep reporting an older brightness after quick changes.
+const BRIGHTNESS_SETTLE: Duration = Duration::from_millis(1500);
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -45,6 +48,7 @@ pub fn run() -> Result<()> {
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
 
     let brightness = Brightness::new().map_err(|e| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e))?;
+    let brightness = Settling::new(brightness, BRIGHTNESS_SETTLE);
     let controller = Controller::new(EdgeSlider::new(Config::default()), brightness, Volume);
     APP.with(|a| *a.borrow_mut() = Some(App { controller, osd: Osd::new(), paused: false }));
 
