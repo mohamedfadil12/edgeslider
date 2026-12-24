@@ -12,6 +12,8 @@ path = "src/main.rs"
 edge-core = { path = "../edge-core" }
 
 [target.'cfg(windows)'.dependencies]
+# Named directly because the `#[interface]` macro in osd.rs refers to it.
+windows-core = "0.101"
 windows = { version = "0.101", features = [
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",

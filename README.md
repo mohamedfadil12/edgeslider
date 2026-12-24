@@ -54,6 +54,13 @@ While a finger is on an edge (landed there, not yet ruled out as cursor use) a l
 mouse hook swallows cursor moves. It only does so while touch reports keep arriving
 (250 ms timeout), so a missed "finger lifted" report cannot freeze the cursor.
 
+## Level pop-up
+
+`edge-app/src/win/osd.rs` opens Windows' own volume / brightness pop-up during a slide.
+Windows has no public API for this, so it uses the shell's undocumented `IFlyoutDisplay`
+interface with the Windows 11 flyout numbers. If a Windows update breaks it, slides still
+work and the debug build prints `show ... pop-up:` with the error.
+
 ## Testing on the laptop
 
 1. Run `edge-slider-debug.exe`: it opens a console.
@@ -73,6 +80,7 @@ mouse hook swallows cursor moves. It only does so while touch reports keep arriv
 - [x] Precision Touchpad HID parser (written fresh; the Day 1 logger's parser can replace or cross-check it)
 - [x] Cursor held still during a slide (`WH_MOUSE_LL` hook)
 - [ ] **Test on the laptop** (all Windows code is compiled but has never run)
-- [ ] On-screen level indicator, settings (zone width, swap edges), start with Windows
+- [x] Windows' own level pop-up during a slide
+- [ ] Settings (zone width, swap edges), start with Windows
 
 26 tests in `edge-core`: `cargo test -p edge-core`.

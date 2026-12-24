@@ -2,6 +2,7 @@
 
 mod brightness;
 mod input;
+mod osd;
 mod volume;
 
 use std::cell::{Cell, RefCell};
@@ -18,6 +19,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use brightness::Brightness;
+use osd::{Flyout, Osd};
 use volume::Volume;
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -26,6 +28,7 @@ const MENU_QUIT: usize = 2;
 
 struct App {
     controller: Controller<Brightness, Volume>,
+    osd: Osd,
     paused: bool,
 }
 
@@ -43,7 +46,7 @@ pub fn run() -> Result<()> {
 
     let brightness = Brightness::new().map_err(|e| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e))?;
     let controller = Controller::new(EdgeSlider::new(Config::default()), brightness, Volume);
-    APP.with(|a| *a.borrow_mut() = Some(App { controller, paused: false }));
+    APP.with(|a| *a.borrow_mut() = Some(App { controller, osd: Osd::new(), paused: false }));
 
     let hwnd = create_window()?;
     input::register(hwnd)?;
@@ -119,8 +122,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 APP.with(|a| {
                     if let Some(app) = a.borrow_mut().as_mut().filter(|app| !app.paused) {
                         match app.controller.feed(&frame) {
-                            Ok(Some(Changed::Brightness(p))) => log(&format!("brightness {p}%")),
-                            Ok(Some(Changed::Volume(p))) => log(&format!("volume {p}%")),
+                            Ok(Some(Changed::Brightness(p))) => {
+                                app.osd.show(Flyout::Brightness);
+                                log(&format!("brightness {p}%"));
+                            }
+                            Ok(Some(Changed::Volume(p))) => {
+                                app.osd.show(Flyout::Volume);
+                                log(&format!("volume {p}%"));
+                            }
                             Ok(None) => {}
                             Err(e) => log(&e),
                         }
