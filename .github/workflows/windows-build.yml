@@ -1,0 +1,39 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      # Link the C runtime in, so the exe runs without the Visual C++ redistributable.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test
+        run: cargo test --locked -p edge-core
+
+      - name: Build
+        run: |
+          cargo build --locked -p edge-app
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --release -p edge-app
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/debug/edge-slider.exe dist/edge-slider-debug.exe
+          Copy-Item target/release/edge-slider.exe dist/edge-slider.exe
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: edge-slider-windows
+          path: dist/
+          if-no-files-found: error
